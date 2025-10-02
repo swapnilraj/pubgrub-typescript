@@ -1,0 +1,15 @@
+import type { Assignment, Incompatibility, IncompatibilityId, PackageName, SemVer, State, VersionRange } from "./types.js";
+export declare function createEmptyState(): State;
+export declare function currentDecisionLevel(state: State): number;
+export declare function advanceDecisionLevel(state: State): number;
+export declare function getAssignment(state: State, pkg: PackageName): Assignment | undefined;
+export declare function getCurrentRange(state: State, pkg: PackageName): VersionRange | undefined;
+export declare function pushAssignment(state: State, assignment: Assignment): void;
+export declare function popAssignmentsAboveLevel(state: State, targetDL: number): Assignment[];
+export declare function recordAvailableVersions(state: State, pkg: PackageName, versions: SemVer[]): void;
+export declare function getAvailableVersions(state: State, pkg: PackageName): SemVer[] | undefined;
+export declare function ensureIncompatibilityBucket(state: State, pkg: PackageName): Incompatibility[];
+export declare function registerIncompatibility(state: State, incompatibility: Incompatibility): Incompatibility;
+export declare function getIncompatibility(state: State, id: IncompatibilityId | undefined): Incompatibility | undefined;
+export declare function seedRootIncompatibilities(state: State, root: PackageName, rootRequirements: Record<PackageName, VersionRange>): void;
+export declare function materializeSolution(state: State): Record<PackageName, SemVer>;

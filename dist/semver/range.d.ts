@@ -1,0 +1,14 @@
+import type { SemVer, VersionRange } from "../core/types.js";
+export declare function normalize(range: VersionRange): VersionRange;
+export declare function isEmpty(range: VersionRange): boolean;
+export declare function contains(range: VersionRange, version: SemVer): boolean;
+export declare function intersect(a: VersionRange, b: VersionRange): VersionRange;
+export declare function subtract(range: VersionRange, toRemove: VersionRange): VersionRange;
+export declare function isSubset(subset: VersionRange, superset: VersionRange): boolean;
+export declare function complement(range: VersionRange, universe: SemVer[]): VersionRange;
+export declare function toSingletonRange(version: SemVer): VersionRange;
+export declare function rangesEqual(a: VersionRange, b: VersionRange): boolean;
+export declare function union(a: VersionRange, b: VersionRange): VersionRange;
+export declare function isSingletonRange(range: VersionRange): boolean;
+export declare function formatRange(range: VersionRange): string;
+export declare function getSingletonVersion(range: VersionRange): SemVer | null;

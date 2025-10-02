@@ -1,0 +1,78 @@
+import { compareSemVer } from "../semver/compare.js";
+import { contains, isSingletonRange, normalize } from "../semver/range.js";
+import { getAvailableVersions, getCurrentRange, recordAvailableVersions, } from "./state.js";
+export async function ensureAvailableVersions(state, provider, pkg) {
+    const cached = getAvailableVersions(state, pkg);
+    if (cached && cached.length > 0) {
+        return cached;
+    }
+    const versions = await provider.availableVersions(pkg);
+    const sorted = [...versions].sort((a, b) => compareSemVer(b, a));
+    recordAvailableVersions(state, pkg, sorted);
+    return getAvailableVersions(state, pkg) ?? [];
+}
+async function filterAllowedVersions(pkg, versions, range, provider, ctx) {
+    const allowed = [];
+    const normalized = normalize(range);
+    for (const version of versions) {
+        const candidate = { ...version };
+        if (!contains(normalized, candidate)) {
+            continue;
+        }
+        if (!ctx.allowYanked && provider.isYanked && (await provider.isYanked(pkg, candidate))) {
+            continue;
+        }
+        if (provider.platformMarkers) {
+            const ok = await provider.platformMarkers(pkg, candidate, ctx);
+            if (!ok) {
+                continue;
+            }
+        }
+        allowed.push(candidate);
+    }
+    return allowed;
+}
+export async function chooseDecision(state, provider, ctx) {
+    const packages = new Set();
+    for (const pkg of state.currentRanges.keys()) {
+        packages.add(pkg);
+    }
+    for (const pkg of state.incompatibilities.keys()) {
+        packages.add(pkg);
+    }
+    const ordered = [...packages].sort((a, b) => a.localeCompare(b));
+    for (const pkg of ordered) {
+        const range = getCurrentRange(state, pkg);
+        if (!range || isSingletonRange(range)) {
+            continue;
+        }
+        const versions = await ensureAvailableVersions(state, provider, pkg);
+        if (versions.length === 0) {
+            const incompatibility = {
+                id: 0,
+                terms: [{ pkg, range: normalize(range), positive: true }],
+                cause: { kind: "unavailable" },
+                note: `No versions available for ${pkg} within required range.`,
+            };
+            return { kind: "conflict", incompatibility };
+        }
+        const allowed = await filterAllowedVersions(pkg, versions, range, provider, ctx);
+        if (allowed.length === 0) {
+            const incompatibility = {
+                id: 0,
+                terms: [{ pkg, range: normalize(range), positive: true }],
+                cause: { kind: "unavailable" },
+                note: `No selectable versions of ${pkg} satisfy constraints.`,
+            };
+            return { kind: "conflict", incompatibility };
+        }
+        if (allowed.length === 1) {
+            // Derived assignment will pin via propagation later.
+            continue;
+        }
+        const preferNewest = ctx.preferNewest ?? true;
+        const chosen = preferNewest ? allowed[0] : allowed[allowed.length - 1];
+        return { kind: "decide", pkg, version: { ...chosen } };
+    }
+    return { kind: "none" };
+}

@@ -1,0 +1,251 @@
+import { contains, getSingletonVersion, normalize, toSingletonRange } from "../semver/range.js";
+import type {
+  Incompatibility,
+  PackageName,
+  SemVer,
+  SolveFailure,
+  SolveRequest,
+  SolveResult,
+  SolveSuccess,
+  VersionRange,
+} from "./types.js";
+import {
+  advanceDecisionLevel,
+  createEmptyState,
+  materializeSolution,
+  popAssignmentsAboveLevel,
+  pushAssignment,
+  registerIncompatibility,
+  seedRootIncompatibilities,
+} from "./state.js";
+import { chooseDecision, ensureAvailableVersions } from "./decisions.js";
+import { propagate } from "./propagation.js";
+import { resolveConflict } from "./resolve.js";
+import { renderExplanation } from "./explain.js";
+import { debugLog } from "./debug.js";
+
+interface DecisionActivation {
+  pkg: PackageName;
+  version: SemVer;
+}
+
+async function activateDecision(
+  state: ReturnType<typeof createEmptyState>,
+  decision: DecisionActivation,
+  context: SolveRequest["context"],
+  provider: SolveRequest["provider"]
+): Promise<void> {
+  const dependencies = await provider.dependenciesOf(decision.pkg, decision.version, context ?? {});
+
+  debugLog("ACTIVATE", `${decision.pkg}@${decision.version.major}.${decision.version.minor}.${decision.version.patch}`,
+    `deps: ${Object.keys(dependencies).join(", ")}`);
+
+  for (const [dep, depRange] of Object.entries(dependencies)) {
+    const normalized = normalize(depRange as VersionRange);
+
+    // Ensure versions are loaded BEFORE registering incompatibility
+    // so propagation can use them
+    const versions = await ensureAvailableVersions(state, provider, dep);
+
+    const incompatibility: Incompatibility = {
+      id: 0,
+      terms: [
+        { pkg: decision.pkg, range: toSingletonRange(decision.version), positive: true },
+        { pkg: dep, range: normalized, positive: false },
+      ],
+      cause: { kind: "dependency" },
+    };
+    registerIncompatibility(state, incompatibility);
+    debugLog("ACTIVATE", `  Added dependency incompatibility for ${dep}`);
+
+    const satisfiable = versions.filter((version) => contains(normalized, version));
+    if (satisfiable.length === 0) {
+      const unavailable: Incompatibility = {
+        id: 0,
+        terms: [{ pkg: dep, range: normalized, positive: true }],
+        cause: { kind: "unavailable" },
+      };
+      registerIncompatibility(state, unavailable);
+    }
+  }
+}
+
+async function activatePinnedPackages(
+  state: ReturnType<typeof createEmptyState>,
+  activated: Set<PackageName>,
+  root: PackageName,
+  context: SolveRequest["context"],
+  provider: SolveRequest["provider"]
+): Promise<boolean> {
+  let changed = false;
+
+  for (const [pkg, range] of state.currentRanges.entries()) {
+    if (pkg === root) {
+      continue;
+    }
+
+    if (activated.has(pkg)) {
+      continue;
+    }
+
+    const version = getSingletonVersion(range);
+    if (!version) {
+      continue;
+    }
+
+    activated.add(pkg);
+    changed = true;
+    await activateDecision(state, { pkg, version }, context, provider);
+  }
+
+  return changed;
+}
+
+function pushRootAssignments(state: ReturnType<typeof createEmptyState>, rootReqs: Record<PackageName, VersionRange>): void {
+  for (const [pkg, range] of Object.entries(rootReqs)) {
+    // Find the incompatibility that corresponds to this root requirement
+    // It will have been created by seedRootIncompatibilities
+    const rootIncompats = state.incompatibilities.get(pkg) ?? [];
+    const rootIncompat = rootIncompats.find(i =>
+      i.cause?.kind === "external" &&
+      i.terms.some(t => t.pkg === pkg && !t.positive)
+    );
+
+    pushAssignment(state, {
+      pkg,
+      range: normalize(range),
+      decision: false,
+      dl: 0,
+      cause: rootIncompat?.id,
+    });
+  }
+}
+
+function stripRoot(assignments: Record<PackageName, SemVer>, root: PackageName): Record<PackageName, SemVer> {
+  const result: Record<PackageName, SemVer> = {};
+  for (const [pkg, version] of Object.entries(assignments)) {
+    if (pkg === root) {
+      continue;
+    }
+    result[pkg] = version;
+  }
+  return result;
+}
+
+export async function solve(request: SolveRequest): Promise<SolveResult> {
+  const context = request.context ?? {};
+  const state = createEmptyState();
+  const activated = new Set<PackageName>();
+
+  seedRootIncompatibilities(state, request.root, request.rootReqs);
+  pushAssignment(state, {
+    pkg: request.root,
+    range: toSingletonRange({ major: 0, minor: 0, patch: 0 }),
+    decision: false,
+    dl: 0,
+  });
+  activated.add(request.root);
+  pushRootAssignments(state, request.rootReqs);
+
+  while (true) {
+    // Propagate until no more deductions can be made or conflict found
+    while (true) {
+      const propagation = propagate(state);
+
+      if (propagation.conflict) {
+        debugLog("CONFLICT", "Detected conflict, resolving...");
+        const resolution = resolveConflict(state, propagation.conflict);
+        const learned = registerIncompatibility(state, resolution.incompatibility);
+        debugLog("CONFLICT", `Learned incompatibility #${learned.id}, backjump to level ${resolution.backjumpLevel}`);
+
+        if (resolution.backjumpLevel < 0) {
+          debugLog("CONFLICT", "Unsatisfiable - no solution exists");
+          const explanation = renderExplanation(learned);
+          const failure: SolveFailure = {
+            kind: "unsat",
+            explanation,
+            proof: learned,
+          };
+          return failure;
+        }
+
+        const removed = popAssignmentsAboveLevel(state, resolution.backjumpLevel);
+        debugLog("CONFLICT", `Removed ${removed.length} assignments, now at DL ${state.currentDL}`);
+        for (const assignment of removed) {
+          const current = state.currentRanges.get(assignment.pkg);
+          if (!current || !getSingletonVersion(current)) {
+            activated.delete(assignment.pkg);
+          }
+        }
+        // After backjumping, continue propagating
+        continue;
+      }
+
+      // Check if any packages were narrowed to singletons and need activation
+      const activatedNow = await activatePinnedPackages(state, activated, request.root, context, request.provider);
+      if (activatedNow) {
+        // New incompatibilities were added, continue propagating
+        continue;
+      }
+
+      // Propagation exhausted, break to make a decision
+      break;
+    }
+
+    // All propagation done, now make a decision
+    const decision = await chooseDecision(state, request.provider, context);
+
+    if (decision.kind === "conflict") {
+      debugLog("DECISION", "No valid versions available, creating conflict");
+      const learned = registerIncompatibility(state, decision.incompatibility);
+      // This incompatibility represents an unavailable range, so it's an immediate conflict
+      const resolution = resolveConflict(state, learned);
+      const resolvedIncompat = registerIncompatibility(state, resolution.incompatibility);
+      debugLog("DECISION", `Backjump to level ${resolution.backjumpLevel}`);
+
+      if (resolution.backjumpLevel < 0) {
+        debugLog("DECISION", "Unsatisfiable - no solution exists");
+        const explanation = renderExplanation(resolvedIncompat);
+        const failure: SolveFailure = {
+          kind: "unsat",
+          explanation,
+          proof: resolvedIncompat,
+        };
+        return failure;
+      }
+
+      const removed = popAssignmentsAboveLevel(state, resolution.backjumpLevel);
+      debugLog("DECISION", `Removed ${removed.length} assignments`);
+      for (const assignment of removed) {
+        const current = state.currentRanges.get(assignment.pkg);
+        if (!current || !getSingletonVersion(current)) {
+          activated.delete(assignment.pkg);
+        }
+      }
+      continue;
+    }
+
+    if (decision.kind === "none") {
+      debugLog("DECISION", "No more decisions needed - solution found");
+      const assignments = stripRoot(materializeSolution(state), request.root);
+      const success: SolveSuccess = {
+        kind: "sat",
+        assignments,
+      };
+      return success;
+    }
+
+    const dl = advanceDecisionLevel(state);
+    debugLog("DECISION", `Deciding ${decision.pkg}@${decision.version.major}.${decision.version.minor}.${decision.version.patch} at DL ${dl}`);
+    pushAssignment(state, {
+      pkg: decision.pkg,
+      range: toSingletonRange(decision.version),
+      decision: true,
+      dl,
+    });
+
+    activated.add(decision.pkg);
+    await activateDecision(state, decision, context, request.provider);
+    // After making a decision and activating, go back to propagation
+  }
+}
