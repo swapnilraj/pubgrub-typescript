@@ -26,6 +26,11 @@ export interface Term {
   positive: boolean;
 }
 
+export interface DependencyConstraint {
+  range: VersionRange;
+  source?: string;
+}
+
 export type IncompatibilityId = number;
 
 export type CauseKind = "external" | "dependency" | "unavailable" | "derived";
@@ -49,6 +54,7 @@ export interface Assignment {
   dl: number;
   cause?: IncompatibilityId;
   previous?: VersionRange;
+  source?: string;
 }
 
 export interface State {
@@ -58,6 +64,7 @@ export interface State {
   assignmentIndex: Map<PackageName, number>;
   currentRanges: Map<PackageName, VersionRange>;
   availableVersions: Map<PackageName, SemVer[]>;
+  packageSources: Map<PackageName, string>;
   nextIncompatibilityId: IncompatibilityId;
   currentDL: number;
 }
@@ -76,7 +83,7 @@ export interface DependencyProvider {
     pkg: PackageName,
     version: SemVer,
     ctx: ResolutionContext
-  ): Promise<Record<PackageName, VersionRange>>;
+  ): Promise<Record<PackageName, DependencyConstraint>>;
   isYanked?(pkg: PackageName, version: SemVer): Promise<boolean>;
   allowPrereleaseByDefault?(pkg: PackageName): boolean;
   platformMarkers?(
@@ -92,6 +99,7 @@ export interface SolveRequest {
   context?: ResolutionContext;
   provider: DependencyProvider;
   locked?: Record<PackageName, SemVer>;
+  rootSources?: Record<PackageName, string>;
 }
 
 export interface SolveSuccess {

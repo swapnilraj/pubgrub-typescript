@@ -1,4 +1,5 @@
 import { compareSemVer } from "../semver/compare.js";
+import { normalize } from "../semver/range.js";
 function cloneSemVer(version) {
     return {
         major: version.major,
@@ -14,10 +15,23 @@ function cloneRangeMap(map) {
     }
     const result = {};
     for (const [name, range] of Object.entries(map)) {
-        result[name] = range.map((interval) => ({
-            lower: { v: cloneSemVer(interval.lower.v), inclusive: interval.lower.inclusive },
-            upper: { v: cloneSemVer(interval.upper.v), inclusive: interval.upper.inclusive },
-        }));
+        if (Array.isArray(range)) {
+            result[name] = {
+                range: range.map((interval) => ({
+                    lower: { v: cloneSemVer(interval.lower.v), inclusive: interval.lower.inclusive },
+                    upper: { v: cloneSemVer(interval.upper.v), inclusive: interval.upper.inclusive },
+                })),
+            };
+        }
+        else {
+            result[name] = {
+                range: range.range.map((interval) => ({
+                    lower: { v: cloneSemVer(interval.lower.v), inclusive: interval.lower.inclusive },
+                    upper: { v: cloneSemVer(interval.upper.v), inclusive: interval.upper.inclusive },
+                })),
+                source: range.source,
+            };
+        }
     }
     return result;
 }
@@ -47,7 +61,11 @@ export class MemoryProvider {
         if (!entry) {
             throw new Error(`Unknown package version ${pkg}@${version.major}.${version.minor}.${version.patch}`);
         }
-        return cloneRangeMap(entry.dependencies);
+        const deps = cloneRangeMap(entry.dependencies);
+        for (const value of Object.values(deps)) {
+            value.range = normalize(value.range);
+        }
+        return deps;
     }
     async isYanked(pkg, version) {
         const entry = findEntry(this.registry, pkg, version);

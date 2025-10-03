@@ -20,6 +20,10 @@ export interface Term {
     range: VersionRange;
     positive: boolean;
 }
+export interface DependencyConstraint {
+    range: VersionRange;
+    source?: string;
+}
 export type IncompatibilityId = number;
 export type CauseKind = "external" | "dependency" | "unavailable" | "derived";
 export interface DerivedCause {
@@ -39,6 +43,7 @@ export interface Assignment {
     dl: number;
     cause?: IncompatibilityId;
     previous?: VersionRange;
+    source?: string;
 }
 export interface State {
     solution: Assignment[];
@@ -47,6 +52,7 @@ export interface State {
     assignmentIndex: Map<PackageName, number>;
     currentRanges: Map<PackageName, VersionRange>;
     availableVersions: Map<PackageName, SemVer[]>;
+    packageSources: Map<PackageName, string>;
     nextIncompatibilityId: IncompatibilityId;
     currentDL: number;
 }
@@ -59,7 +65,7 @@ export interface ResolutionContext {
 }
 export interface DependencyProvider {
     availableVersions(pkg: PackageName): Promise<SemVer[]>;
-    dependenciesOf(pkg: PackageName, version: SemVer, ctx: ResolutionContext): Promise<Record<PackageName, VersionRange>>;
+    dependenciesOf(pkg: PackageName, version: SemVer, ctx: ResolutionContext): Promise<Record<PackageName, DependencyConstraint>>;
     isYanked?(pkg: PackageName, version: SemVer): Promise<boolean>;
     allowPrereleaseByDefault?(pkg: PackageName): boolean;
     platformMarkers?(pkg: PackageName, version: SemVer, ctx: ResolutionContext): Promise<boolean>;
@@ -69,6 +75,8 @@ export interface SolveRequest {
     rootReqs: Record<PackageName, VersionRange>;
     context?: ResolutionContext;
     provider: DependencyProvider;
+    locked?: Record<PackageName, SemVer>;
+    rootSources?: Record<PackageName, string>;
 }
 export interface SolveSuccess {
     kind: "sat";

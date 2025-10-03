@@ -39,6 +39,7 @@ export function createEmptyState() {
         assignmentIndex: new Map(),
         currentRanges: new Map(),
         availableVersions: new Map(),
+        packageSources: new Map(),
         nextIncompatibilityId: 1,
         currentDL: 0,
     };
@@ -69,6 +70,9 @@ export function pushAssignment(state, assignment) {
     if (!current || !rangesEqual(current, normalized)) {
         state.currentRanges.set(assignment.pkg, cloneRange(normalized));
     }
+    if (assignment.source) {
+        state.packageSources.set(assignment.pkg, assignment.source);
+    }
     state.solution.push(clone);
     state.assignmentIndex.set(assignment.pkg, state.solution.length - 1);
 }
@@ -87,6 +91,22 @@ export function popAssignmentsAboveLevel(state, targetDL) {
         else {
             state.currentRanges.delete(last.pkg);
         }
+        if (last.source) {
+            let restoredSource;
+            for (let i = state.solution.length - 1; i >= 0; i -= 1) {
+                const candidate = state.solution[i];
+                if (candidate.pkg === last.pkg && candidate.source) {
+                    restoredSource = candidate.source;
+                    break;
+                }
+            }
+            if (restoredSource) {
+                state.packageSources.set(last.pkg, restoredSource);
+            }
+            else {
+                state.packageSources.delete(last.pkg);
+            }
+        }
         // Update assignment index to previous occurrence if any.
         let previousIndex;
         for (let i = state.solution.length - 1; i >= 0; i -= 1) {
@@ -99,9 +119,13 @@ export function popAssignmentsAboveLevel(state, targetDL) {
             state.assignmentIndex.set(last.pkg, previousIndex);
             const restored = state.solution[previousIndex];
             state.currentRanges.set(last.pkg, cloneRange(restored.range));
+            if (restored.source) {
+                state.packageSources.set(last.pkg, restored.source);
+            }
         }
         else {
             state.assignmentIndex.delete(last.pkg);
+            state.packageSources.delete(last.pkg);
         }
     }
     state.currentDL = targetDL;

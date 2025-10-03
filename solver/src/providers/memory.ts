@@ -1,5 +1,7 @@
 import { compareSemVer } from "../semver/compare.js";
+import { normalize } from "../semver/range.js";
 import type {
+  DependencyConstraint,
   DependencyProvider,
   PackageName,
   ResolutionContext,
@@ -7,10 +9,16 @@ import type {
   VersionRange,
 } from "../core/types.js";
 
+export interface MemoryDependency {
+  range: VersionRange;
+  source?: string;
+}
+
 export interface MemoryPackageVersion {
   version: SemVer;
-  dependencies?: Record<PackageName, VersionRange>;
+  dependencies?: Record<PackageName, VersionRange | MemoryDependency>;
   yanked?: boolean;
+  source?: string;
 }
 
 export type MemoryRegistry = Record<PackageName, MemoryPackageVersion[]>;
@@ -25,17 +33,31 @@ function cloneSemVer(version: SemVer): SemVer {
   };
 }
 
-function cloneRangeMap(map: Record<PackageName, VersionRange> | undefined): Record<PackageName, VersionRange> {
+function cloneRangeMap(
+  map: Record<PackageName, VersionRange | MemoryDependency> | undefined
+): Record<PackageName, DependencyConstraint> {
   if (!map) {
     return {};
   }
 
-  const result: Record<PackageName, VersionRange> = {};
+  const result: Record<PackageName, DependencyConstraint> = {};
   for (const [name, range] of Object.entries(map)) {
-    result[name] = range.map((interval) => ({
-      lower: { v: cloneSemVer(interval.lower.v), inclusive: interval.lower.inclusive },
-      upper: { v: cloneSemVer(interval.upper.v), inclusive: interval.upper.inclusive },
-    }));
+    if (Array.isArray(range)) {
+      result[name] = {
+        range: range.map((interval) => ({
+          lower: { v: cloneSemVer(interval.lower.v), inclusive: interval.lower.inclusive },
+          upper: { v: cloneSemVer(interval.upper.v), inclusive: interval.upper.inclusive },
+        })),
+      };
+    } else {
+      result[name] = {
+        range: range.range.map((interval) => ({
+          lower: { v: cloneSemVer(interval.lower.v), inclusive: interval.lower.inclusive },
+          upper: { v: cloneSemVer(interval.upper.v), inclusive: interval.upper.inclusive },
+        })),
+        source: range.source,
+      };
+    }
   }
 
   return result;
@@ -73,13 +95,17 @@ export class MemoryProvider implements DependencyProvider {
     pkg: PackageName,
     version: SemVer,
     _ctx: ResolutionContext
-  ): Promise<Record<PackageName, VersionRange>> {
+  ): Promise<Record<PackageName, DependencyConstraint>> {
     const entry = findEntry(this.registry, pkg, version);
     if (!entry) {
       throw new Error(`Unknown package version ${pkg}@${version.major}.${version.minor}.${version.patch}`);
     }
 
-    return cloneRangeMap(entry.dependencies);
+    const deps = cloneRangeMap(entry.dependencies);
+    for (const value of Object.values(deps)) {
+      value.range = normalize(value.range);
+    }
+    return deps;
   }
 
   async isYanked(pkg: PackageName, version: SemVer): Promise<boolean> {

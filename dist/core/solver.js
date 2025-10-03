@@ -5,13 +5,15 @@ import { propagate } from "./propagation.js";
 import { resolveConflict } from "./resolve.js";
 import { renderExplanation } from "./explain.js";
 import { debugLog } from "./debug.js";
+const VALID_SOURCES = new Set(["hosted", "path", "git", "root"]);
 async function activateDecision(state, decision, context, provider) {
     const dependencies = await provider.dependenciesOf(decision.pkg, decision.version, context ?? {});
     debugLog("ACTIVATE", `${decision.pkg}@${decision.version.major}.${decision.version.minor}.${decision.version.patch}`, `deps: ${Object.keys(dependencies).join(", ")}`);
-    for (const [dep, depRange] of Object.entries(dependencies)) {
-        const normalized = normalize(depRange);
-        // Ensure versions are loaded BEFORE registering incompatibility
-        // so propagation can use them
+    for (const [dep, constraint] of Object.entries(dependencies)) {
+        const normalized = normalize(constraint.range);
+        const requiredSource = constraint.source;
+        const versions = await ensureAvailableVersions(state, provider, dep);
+        const domainRange = state.currentRanges.get(dep) ?? fromVersions(versions);
         const incompatibility = {
             id: 0,
             terms: [
@@ -22,19 +24,26 @@ async function activateDecision(state, decision, context, provider) {
         };
         registerIncompatibility(state, incompatibility);
         debugLog("ACTIVATE", `  Added dependency incompatibility for ${dep}`);
-        const versions = await ensureAvailableVersions(state, provider, dep);
-        const currentDomain = state.currentRanges.get(dep);
-        let possibleRange;
-        if (currentDomain) {
-            possibleRange = currentDomain;
+        if (requiredSource) {
+            const existingSource = state.packageSources.get(dep);
+            if (existingSource && existingSource !== requiredSource) {
+                const mismatch = {
+                    id: 0,
+                    terms: [
+                        { pkg: decision.pkg, range: toSingletonRange(decision.version), positive: true },
+                        { pkg: dep, range: domainRange, positive: true },
+                    ],
+                    cause: { kind: "external" },
+                    note: `Source mismatch for ${dep}: requires ${requiredSource}, but ${existingSource}`,
+                };
+                registerIncompatibility(state, mismatch);
+                continue;
+            }
+            if (!existingSource) {
+                state.packageSources.set(dep, requiredSource);
+            }
         }
-        else if (versions.length > 0) {
-            possibleRange = fromVersions(versions);
-        }
-        else {
-            possibleRange = normalized;
-        }
-        const intersection = intersect(possibleRange, normalized);
+        const intersection = intersect(domainRange, normalized);
         const satisfiable = versions.filter((version) => contains(normalized, version));
         if (isEmpty(intersection) && satisfiable.length === 0) {
             const unavailable = {
@@ -65,12 +74,14 @@ async function activatePinnedPackages(state, activated, root, context, provider)
     }
     return changed;
 }
-async function pushRootAssignments(state, rootReqs, provider) {
+async function pushRootAssignments(state, rootReqs, provider, rootSources) {
     for (const [pkg, range] of Object.entries(rootReqs)) {
         const versions = await ensureAvailableVersions(state, provider, pkg);
         const versionRange = versions.length > 0 ? fromVersions(versions) : null;
         const normalized = normalize(range);
         const initialRange = versionRange ? intersect(versionRange, normalized) : normalized;
+        const source = rootSources[pkg] ?? "hosted";
+        state.packageSources.set(pkg, source);
         // Find the incompatibility that corresponds to this root requirement
         // It will have been created by seedRootIncompatibilities
         const rootIncompats = state.incompatibilities.get(pkg) ?? [];
@@ -82,6 +93,7 @@ async function pushRootAssignments(state, rootReqs, provider) {
             decision: false,
             dl: 0,
             cause: rootIncompat?.id,
+            source,
         });
     }
 }
@@ -99,19 +111,37 @@ export async function solve(request) {
     const context = request.context ?? {};
     const state = createEmptyState();
     const activated = new Set();
+    const locked = request.locked ?? {};
+    const rootSources = request.rootSources ?? {};
+    for (const [pkg, source] of Object.entries(rootSources)) {
+        if (!VALID_SOURCES.has(source)) {
+            const failure = {
+                kind: "unsat",
+                explanation: `Unknown source "${source}" for package ${pkg}.`,
+                proof: {
+                    id: 0,
+                    terms: [],
+                    cause: { kind: "external" },
+                },
+            };
+            return failure;
+        }
+    }
     seedRootIncompatibilities(state, request.root, request.rootReqs);
     await ensureAvailableVersions(state, request.provider, request.root);
     for (const pkg of Object.keys(request.rootReqs)) {
         await ensureAvailableVersions(state, request.provider, pkg);
     }
+    state.packageSources.set(request.root, rootSources[request.root] ?? "root");
     pushAssignment(state, {
         pkg: request.root,
         range: toSingletonRange({ major: 0, minor: 0, patch: 0 }),
         decision: false,
         dl: 0,
+        source: rootSources[request.root] ?? "root",
     });
     activated.add(request.root);
-    await pushRootAssignments(state, request.rootReqs, request.provider);
+    await pushRootAssignments(state, request.rootReqs, request.provider, rootSources);
     while (true) {
         // Propagate until no more deductions can be made or conflict found
         while (true) {
@@ -152,7 +182,7 @@ export async function solve(request) {
             break;
         }
         // All propagation done, now make a decision
-        const decision = await chooseDecision(state, request.provider, context);
+        const decision = await chooseDecision(state, request.provider, context, locked);
         if (decision.kind === "conflict") {
             debugLog("DECISION", "No valid versions available, creating conflict");
             const learned = registerIncompatibility(state, decision.incompatibility);

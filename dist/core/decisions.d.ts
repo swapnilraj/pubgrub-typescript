@@ -10,4 +10,4 @@ export type DecisionOutcome = {
     kind: "conflict";
     incompatibility: Incompatibility;
 };
-export declare function chooseDecision(state: State, provider: DependencyProvider, ctx: ResolutionContext): Promise<DecisionOutcome>;
+export declare function chooseDecision(state: State, provider: DependencyProvider, ctx: ResolutionContext, locked: Record<PackageName, SemVer>): Promise<DecisionOutcome>;
