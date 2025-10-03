@@ -62,16 +62,18 @@ export function getCurrentRange(state, pkg) {
 export function pushAssignment(state, assignment) {
     const current = state.currentRanges.get(assignment.pkg);
     const normalized = normalize(assignment.range);
+    const source = assignment.source ?? state.packageSources.get(assignment.pkg);
     const clone = {
         ...assignment,
         range: cloneRange(normalized),
         previous: current ? cloneRange(current) : undefined,
+        source,
     };
     if (!current || !rangesEqual(current, normalized)) {
         state.currentRanges.set(assignment.pkg, cloneRange(normalized));
     }
-    if (assignment.source) {
-        state.packageSources.set(assignment.pkg, assignment.source);
+    if (source) {
+        state.packageSources.set(assignment.pkg, source);
     }
     state.solution.push(clone);
     state.assignmentIndex.set(assignment.pkg, state.solution.length - 1);
@@ -92,20 +94,7 @@ export function popAssignmentsAboveLevel(state, targetDL) {
             state.currentRanges.delete(last.pkg);
         }
         if (last.source) {
-            let restoredSource;
-            for (let i = state.solution.length - 1; i >= 0; i -= 1) {
-                const candidate = state.solution[i];
-                if (candidate.pkg === last.pkg && candidate.source) {
-                    restoredSource = candidate.source;
-                    break;
-                }
-            }
-            if (restoredSource) {
-                state.packageSources.set(last.pkg, restoredSource);
-            }
-            else {
-                state.packageSources.delete(last.pkg);
-            }
+            state.packageSources.delete(last.pkg);
         }
         // Update assignment index to previous occurrence if any.
         let previousIndex;

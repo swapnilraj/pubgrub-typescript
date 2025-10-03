@@ -1,5 +1,5 @@
 import { compareSemVer, equalsSemVer } from "../semver/compare.js";
-import { contains, isSingletonRange, normalize } from "../semver/range.js";
+import { contains, intersect, isEmpty, isSingletonRange, normalize } from "../semver/range.js";
 import { getAvailableVersions, getCurrentRange, recordAvailableVersions, } from "./state.js";
 export async function ensureAvailableVersions(state, provider, pkg) {
     const cached = getAvailableVersions(state, pkg);
@@ -32,7 +32,7 @@ async function filterAllowedVersions(pkg, versions, range, provider, ctx) {
     }
     return allowed;
 }
-export async function chooseDecision(state, provider, ctx, locked) {
+export async function chooseDecision(state, provider, ctx, locked, overrides) {
     const packages = new Set();
     for (const pkg of state.currentRanges.keys()) {
         packages.add(pkg);
@@ -42,9 +42,26 @@ export async function chooseDecision(state, provider, ctx, locked) {
     }
     const ordered = [...packages].sort((a, b) => a.localeCompare(b));
     for (const pkg of ordered) {
-        const range = getCurrentRange(state, pkg);
+        let range = getCurrentRange(state, pkg);
         if (!range || isSingletonRange(range)) {
             continue;
+        }
+        const override = overrides[pkg];
+        if (override) {
+            const overrideRange = normalize(override.range);
+            range = intersect(range, overrideRange);
+            if (override.source) {
+                state.packageSources.set(pkg, override.source);
+            }
+            if (isEmpty(range)) {
+                const incompatibility = {
+                    id: 0,
+                    terms: [{ pkg, range: overrideRange, positive: true }],
+                    cause: { kind: "unavailable" },
+                    note: `Override for ${pkg} has no compatible versions.`,
+                };
+                return { kind: "conflict", incompatibility };
+            }
         }
         const versions = await ensureAvailableVersions(state, provider, pkg);
         if (versions.length === 0) {

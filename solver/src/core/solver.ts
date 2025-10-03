@@ -8,8 +8,10 @@ import {
   toSingletonRange,
 } from "../semver/range.js";
 import type {
+  DependencyConstraint,
   Incompatibility,
   PackageName,
+  ResolutionContext,
   SemVer,
   SolveFailure,
   SolveRequest,
@@ -43,39 +45,46 @@ async function activateDecision(
   state: ReturnType<typeof createEmptyState>,
   decision: DecisionActivation,
   context: SolveRequest["context"],
-  provider: SolveRequest["provider"]
+  provider: SolveRequest["provider"],
+  overrides: Partial<Record<PackageName, DependencyConstraint>>
 ): Promise<void> {
   const dependencies = await provider.dependenciesOf(decision.pkg, decision.version, context ?? {});
 
-  debugLog("ACTIVATE", `${decision.pkg}@${decision.version.major}.${decision.version.minor}.${decision.version.patch}`,
-    `deps: ${Object.keys(dependencies).join(", ")}`);
+  debugLog(
+    "ACTIVATE",
+    `${decision.pkg}@${decision.version.major}.${decision.version.minor}.${decision.version.patch}`,
+    `deps: ${Object.keys(dependencies).join(", ")}`
+  );
 
   for (const [dep, constraint] of Object.entries(dependencies)) {
-    const normalized = normalize(constraint.range);
-    const requiredSource = constraint.source;
-    const versions = await ensureAvailableVersions(state, provider, dep);
-    const domainRange = state.currentRanges.get(dep) ?? fromVersions(versions);
-    const sourceValid = !requiredSource || VALID_SOURCES.has(requiredSource);
+    let range = normalize(constraint.range);
+    let requiredSource = constraint.source;
 
-    if (requiredSource && !sourceValid) {
-      const invalid: Incompatibility = {
-        id: 0,
-        terms: [{ pkg: dep, range: normalized, positive: true }],
-        cause: { kind: "external" },
-        note: `Unknown source "${requiredSource}" for package ${dep}.`,
-      };
-      registerIncompatibility(state, invalid);
+    const override = overrides[dep];
+    if (override) {
+      range = normalize(override.range);
+      if (override.source) {
+        requiredSource = override.source;
+      }
     }
 
-    const incompatibility: Incompatibility = {
+    const versions = await ensureAvailableVersions(state, provider, dep);
+    const domainRange = state.currentRanges.get(dep) ?? fromVersions(versions);
+
+    let sourceValid = !requiredSource || VALID_SOURCES.has(requiredSource);
+    if (requiredSource && !sourceValid) {
+      range = [];
+    }
+
+    const dependencyClause: Incompatibility = {
       id: 0,
       terms: [
         { pkg: decision.pkg, range: toSingletonRange(decision.version), positive: true },
-        { pkg: dep, range: normalized, positive: false },
+        { pkg: dep, range, positive: false },
       ],
       cause: { kind: "dependency" },
     };
-    registerIncompatibility(state, incompatibility);
+    registerIncompatibility(state, dependencyClause);
     debugLog("ACTIVATE", `  Added dependency incompatibility for ${dep}`);
 
     if (requiredSource && sourceValid) {
@@ -99,13 +108,13 @@ async function activateDecision(
       }
     }
 
-    const intersection = sourceValid ? intersect(domainRange, normalized) : [];
-    const satisfiable = sourceValid ? versions.filter((version) => contains(normalized, version)) : [];
+    const intersection = intersect(domainRange, range);
+    const satisfiable = versions.filter((version) => contains(range, version));
 
     if (isEmpty(intersection) && satisfiable.length === 0) {
       const unavailable: Incompatibility = {
         id: 0,
-        terms: [{ pkg: dep, range: normalized, positive: true }],
+        terms: [{ pkg: dep, range, positive: true }],
         cause: { kind: "unavailable" },
       };
       registerIncompatibility(state, unavailable);
@@ -118,7 +127,8 @@ async function activatePinnedPackages(
   activated: Set<PackageName>,
   root: PackageName,
   context: SolveRequest["context"],
-  provider: SolveRequest["provider"]
+  provider: SolveRequest["provider"],
+  overrides: Partial<Record<PackageName, DependencyConstraint>>
 ): Promise<boolean> {
   let changed = false;
 
@@ -138,7 +148,7 @@ async function activatePinnedPackages(
 
     activated.add(pkg);
     changed = true;
-    await activateDecision(state, { pkg, version }, context, provider);
+    await activateDecision(state, { pkg, version }, context, provider, overrides);
   }
 
   return changed;
@@ -148,14 +158,22 @@ async function pushRootAssignments(
   state: ReturnType<typeof createEmptyState>,
   rootReqs: Record<PackageName, VersionRange>,
   provider: SolveRequest["provider"],
-  rootSources: Record<PackageName, string>
+  rootSources: Record<PackageName, string>,
+  overrides: Partial<Record<PackageName, DependencyConstraint>>
 ): Promise<void> {
   for (const [pkg, range] of Object.entries(rootReqs)) {
     const versions = await ensureAvailableVersions(state, provider, pkg);
     const versionRange = versions.length > 0 ? fromVersions(versions) : null;
     const normalized = normalize(range);
-    const initialRange = versionRange ? intersect(versionRange, normalized) : normalized;
-    const source = rootSources[pkg] ?? "hosted";
+    const override = overrides[pkg];
+    let initialRange = versionRange ? intersect(versionRange, normalized) : normalized;
+    let source = rootSources[pkg] ?? "hosted";
+    if (override) {
+      initialRange = versionRange ? intersect(versionRange, normalize(override.range)) : normalize(override.range);
+      if (override.source) {
+        source = override.source;
+      }
+    }
     state.packageSources.set(pkg, source);
 
     // Find the incompatibility that corresponds to this root requirement
@@ -189,11 +207,15 @@ function stripRoot(assignments: Record<PackageName, SemVer>, root: PackageName):
 }
 
 export async function solve(request: SolveRequest): Promise<SolveResult> {
-  const context = request.context ?? {};
+  const context: ResolutionContext = { ...(request.context ?? {}) };
+  if (request.downgrade && context.preferNewest === undefined) {
+    context.preferNewest = false;
+  }
   const state = createEmptyState();
   const activated = new Set<PackageName>();
   const locked = request.locked ?? {};
   const rootSources = request.rootSources ?? {};
+  const overrides = request.overrides ?? {};
 
   for (const [pkg, source] of Object.entries(rootSources)) {
     if (!VALID_SOURCES.has(source)) {
@@ -203,6 +225,47 @@ export async function solve(request: SolveRequest): Promise<SolveResult> {
         proof: {
           id: 0,
           terms: [],
+          cause: { kind: "external" },
+        },
+      };
+      return failure;
+    }
+  }
+
+  for (const [pkg, constraint] of Object.entries(overrides)) {
+    if (!constraint) {
+      continue;
+    }
+
+    if (constraint.source && !VALID_SOURCES.has(constraint.source)) {
+      const failure: SolveFailure = {
+        kind: "unsat",
+        explanation: `Unknown source "${constraint.source}" for package ${pkg}.`,
+        proof: {
+          id: 0,
+          terms: [],
+          cause: { kind: "external" },
+        },
+      };
+      return failure;
+    }
+  }
+
+  for (const [pkg, lockedVersion] of Object.entries(locked)) {
+    const override = overrides[pkg];
+    if (!override) {
+      continue;
+    }
+
+    const normalized = normalize(override.range);
+    if (!contains(normalized, lockedVersion)) {
+      const failure: SolveFailure = {
+        kind: "unsat",
+        explanation: `Locked version ${lockedVersion.major}.${lockedVersion.minor}.${lockedVersion.patch} of ${pkg} ` +
+          `does not satisfy override constraints.`,
+        proof: {
+          id: 0,
+          terms: [{ pkg, range: normalized, positive: true }],
           cause: { kind: "external" },
         },
       };
@@ -224,7 +287,7 @@ export async function solve(request: SolveRequest): Promise<SolveResult> {
     source: rootSources[request.root] ?? "root",
   });
   activated.add(request.root);
-  await pushRootAssignments(state, request.rootReqs, request.provider, rootSources);
+  await pushRootAssignments(state, request.rootReqs, request.provider, rootSources, overrides);
 
   while (true) {
     // Propagate until no more deductions can be made or conflict found
@@ -261,7 +324,7 @@ export async function solve(request: SolveRequest): Promise<SolveResult> {
       }
 
       // Check if any packages were narrowed to singletons and need activation
-      const activatedNow = await activatePinnedPackages(state, activated, request.root, context, request.provider);
+      const activatedNow = await activatePinnedPackages(state, activated, request.root, context, request.provider, overrides);
       if (activatedNow) {
         // New incompatibilities were added, continue propagating
         continue;
@@ -272,7 +335,7 @@ export async function solve(request: SolveRequest): Promise<SolveResult> {
     }
 
     // All propagation done, now make a decision
-    const decision = await chooseDecision(state, request.provider, context, locked);
+    const decision = await chooseDecision(state, request.provider, context, locked, overrides);
 
     if (decision.kind === "conflict") {
       debugLog("DECISION", "No valid versions available, creating conflict");
@@ -316,15 +379,17 @@ export async function solve(request: SolveRequest): Promise<SolveResult> {
 
     const dl = advanceDecisionLevel(state);
     debugLog("DECISION", `Deciding ${decision.pkg}@${decision.version.major}.${decision.version.minor}.${decision.version.patch} at DL ${dl}`);
+    const decisionSource = overrides[decision.pkg]?.source ?? state.packageSources.get(decision.pkg) ?? "hosted";
     pushAssignment(state, {
       pkg: decision.pkg,
       range: toSingletonRange(decision.version),
       decision: true,
       dl,
+      source: decisionSource,
     });
 
     activated.add(decision.pkg);
-    await activateDecision(state, decision, context, request.provider);
+    await activateDecision(state, decision, context, request.provider, overrides);
     // After making a decision and activating, go back to propagation
   }
 }

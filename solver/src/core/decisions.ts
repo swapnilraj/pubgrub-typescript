@@ -1,6 +1,7 @@
 import { compareSemVer, equalsSemVer } from "../semver/compare.js";
-import { contains, isSingletonRange, normalize } from "../semver/range.js";
+import { contains, intersect, isEmpty, isSingletonRange, normalize } from "../semver/range.js";
 import type {
+  DependencyConstraint,
   DependencyProvider,
   Incompatibility,
   PackageName,
@@ -73,7 +74,8 @@ export async function chooseDecision(
   state: State,
   provider: DependencyProvider,
   ctx: ResolutionContext,
-  locked: Record<PackageName, SemVer>
+  locked: Record<PackageName, SemVer>,
+  overrides: Partial<Record<PackageName, DependencyConstraint>>
 ): Promise<DecisionOutcome> {
   const packages = new Set<PackageName>();
   for (const pkg of state.currentRanges.keys()) {
@@ -86,9 +88,27 @@ export async function chooseDecision(
   const ordered = [...packages].sort((a, b) => a.localeCompare(b));
 
   for (const pkg of ordered) {
-    const range = getCurrentRange(state, pkg);
+    let range = getCurrentRange(state, pkg);
     if (!range || isSingletonRange(range)) {
       continue;
+    }
+
+    const override = overrides[pkg];
+    if (override) {
+      const overrideRange = normalize(override.range);
+      range = intersect(range, overrideRange);
+      if (override.source) {
+        state.packageSources.set(pkg, override.source);
+      }
+      if (isEmpty(range)) {
+        const incompatibility: Incompatibility = {
+          id: 0,
+          terms: [{ pkg, range: overrideRange, positive: true }],
+          cause: { kind: "unavailable" },
+          note: `Override for ${pkg} has no compatible versions.`,
+        };
+        return { kind: "conflict", incompatibility };
+      }
     }
 
     const versions = await ensureAvailableVersions(state, provider, pkg);

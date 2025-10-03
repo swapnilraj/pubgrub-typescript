@@ -1,4 +1,4 @@
-import type { DependencyProvider, Incompatibility, PackageName, ResolutionContext, SemVer, State } from "./types.js";
+import type { DependencyConstraint, DependencyProvider, Incompatibility, PackageName, ResolutionContext, SemVer, State } from "./types.js";
 export declare function ensureAvailableVersions(state: State, provider: DependencyProvider, pkg: PackageName): Promise<SemVer[]>;
 export type DecisionOutcome = {
     kind: "none";
@@ -10,4 +10,4 @@ export type DecisionOutcome = {
     kind: "conflict";
     incompatibility: Incompatibility;
 };
-export declare function chooseDecision(state: State, provider: DependencyProvider, ctx: ResolutionContext, locked: Record<PackageName, SemVer>): Promise<DecisionOutcome>;
+export declare function chooseDecision(state: State, provider: DependencyProvider, ctx: ResolutionContext, locked: Record<PackageName, SemVer>, overrides: Partial<Record<PackageName, DependencyConstraint>>): Promise<DecisionOutcome>;

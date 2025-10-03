@@ -100,6 +100,8 @@ export interface SolveRequest {
   provider: DependencyProvider;
   locked?: Record<PackageName, SemVer>;
   rootSources?: Record<PackageName, string>;
+  overrides?: Partial<Record<PackageName, DependencyConstraint>>;
+  downgrade?: boolean;
 }
 
 export interface SolveSuccess {
