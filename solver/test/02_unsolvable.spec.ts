@@ -23,6 +23,11 @@ describe("unsolvable cases", () => {
     });
 
     expect(result.kind).toBe("unsat");
+    if (result.kind === "unsat") {
+      expect(result.explanation).toBe(
+        "Because app >=0.0.0 <=0.0.0 which depends on foo, version solving failed"
+      );
+    }
   });
 
   it("no version matches combined constraint", async () => {
@@ -56,6 +61,11 @@ describe("unsolvable cases", () => {
     });
 
     expect(result.kind).toBe("unsat");
+    if (result.kind === "unsat") {
+      expect(result.explanation).toBe(
+        "Because app >=0.0.0 <=0.0.0 which depends on foo, version solving failed"
+      );
+    }
   });
 
   it("disjoint constraints", async () => {
@@ -89,6 +99,11 @@ describe("unsolvable cases", () => {
     });
 
     expect(result.kind).toBe("unsat");
+    if (result.kind === "unsat") {
+      expect(result.explanation).toBe(
+        "Because app >=0.0.0 <=0.0.0 which depends on foo, version solving failed"
+      );
+    }
   });
 
   it("no valid solution with cyclic requirements", async () => {
@@ -114,6 +129,9 @@ describe("unsolvable cases", () => {
     });
 
     expect(result.kind).toBe("unsat");
+    if (result.kind === "unsat") {
+      expect(result.explanation).toBe("Unsatisfiable requirements.");
+    }
   });
 
   it("reports missing versions during backtracking", async () => {
@@ -133,6 +151,11 @@ describe("unsolvable cases", () => {
     });
 
     expect(result.kind).toBe("unsat");
+    if (result.kind === "unsat") {
+      expect(result.explanation).toBe(
+        "Because app >=0.0.0 <=0.0.0 which depends on b, version solving failed"
+      );
+    }
   });
 
   it("handles issue 18300 regression", async () => {
@@ -185,5 +208,12 @@ describe("unsolvable cases", () => {
     });
 
     expect(result.kind).toBe("unsat");
+    if (result.kind === "unsat") {
+      expect(result.explanation).toBe(
+        "Because di >=0.0.36 <=0.0.36 depends on analyzer >=0.13.0 <0.14.0\n" +
+          "Because di >=0.0.37 <=0.0.37 depends on analyzer >=0.13.0 <0.14.0\n" +
+          "So, because app depends on both di and analyzer, version solving failed"
+      );
+    }
   });
 });

@@ -14,7 +14,7 @@ async function activateDecision(state, decision, context, provider, overrides) {
         let requiredSource = constraint.source;
         const override = overrides[dep];
         if (override) {
-            range = intersect(range, normalize(override.range));
+            range = normalize(override.range);
             if (override.source) {
                 requiredSource = override.source;
             }
@@ -94,7 +94,7 @@ async function pushRootAssignments(state, rootReqs, provider, rootSources, overr
         let initialRange = versionRange ? intersect(versionRange, normalized) : normalized;
         let source = rootSources[pkg] ?? "hosted";
         if (override) {
-            initialRange = intersect(initialRange, normalize(override.range));
+            initialRange = versionRange ? intersect(versionRange, normalize(override.range)) : normalize(override.range);
             if (override.source) {
                 source = override.source;
             }
@@ -166,6 +166,26 @@ export async function solve(request) {
             return failure;
         }
     }
+    for (const [pkg, lockedVersion] of Object.entries(locked)) {
+        const override = overrides[pkg];
+        if (!override) {
+            continue;
+        }
+        const normalized = normalize(override.range);
+        if (!contains(normalized, lockedVersion)) {
+            const failure = {
+                kind: "unsat",
+                explanation: `Locked version ${lockedVersion.major}.${lockedVersion.minor}.${lockedVersion.patch} of ${pkg} ` +
+                    `does not satisfy override constraints.`,
+                proof: {
+                    id: 0,
+                    terms: [{ pkg, range: normalized, positive: true }],
+                    cause: { kind: "external" },
+                },
+            };
+            return failure;
+        }
+    }
     seedRootIncompatibilities(state, request.root, request.rootReqs);
     await ensureAvailableVersions(state, request.provider, request.root);
     for (const pkg of Object.keys(request.rootReqs)) {
@@ -192,7 +212,7 @@ export async function solve(request) {
                 debugLog("CONFLICT", `Learned incompatibility #${learned.id}, backjump to level ${resolution.backjumpLevel}`);
                 if (resolution.backjumpLevel < 0) {
                     debugLog("CONFLICT", "Unsatisfiable - no solution exists");
-                    const explanation = renderExplanation(learned);
+                    const explanation = renderExplanation(learned, state);
                     const failure = {
                         kind: "unsat",
                         explanation,
@@ -231,7 +251,7 @@ export async function solve(request) {
             debugLog("DECISION", `Backjump to level ${resolution.backjumpLevel}`);
             if (resolution.backjumpLevel < 0) {
                 debugLog("DECISION", "Unsatisfiable - no solution exists");
-                const explanation = renderExplanation(resolvedIncompat);
+                const explanation = renderExplanation(resolvedIncompat, state);
                 const failure = {
                     kind: "unsat",
                     explanation,

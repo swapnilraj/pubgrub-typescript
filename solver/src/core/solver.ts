@@ -302,7 +302,7 @@ export async function solve(request: SolveRequest): Promise<SolveResult> {
 
         if (resolution.backjumpLevel < 0) {
           debugLog("CONFLICT", "Unsatisfiable - no solution exists");
-          const explanation = renderExplanation(learned);
+          const explanation = renderExplanation(learned, state);
           const failure: SolveFailure = {
             kind: "unsat",
             explanation,
@@ -347,7 +347,7 @@ export async function solve(request: SolveRequest): Promise<SolveResult> {
 
       if (resolution.backjumpLevel < 0) {
         debugLog("DECISION", "Unsatisfiable - no solution exists");
-        const explanation = renderExplanation(resolvedIncompat);
+        const explanation = renderExplanation(resolvedIncompat, state);
         const failure: SolveFailure = {
           kind: "unsat",
           explanation,
