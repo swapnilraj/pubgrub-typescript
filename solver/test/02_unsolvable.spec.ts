@@ -216,4 +216,47 @@ describe("unsolvable cases", () => {
       );
     }
   });
+
+  it("mismatched sources", async () => {
+    // foo depends on shared from hosted registry, bar depends on shared from path source
+    const registry: MemoryRegistry = {
+      foo: [
+        {
+          version: semver(1, 0, 0),
+          dependencies: { shared: closedRange(semver(1, 0, 0)) },
+        },
+      ],
+      bar: [
+        {
+          version: semver(1, 0, 0),
+          dependencies: {
+            shared: {
+              range: closedRange(semver(1, 0, 0)),
+              source: "path",
+            },
+          },
+        },
+      ],
+      shared: [{ version: semver(1, 0, 0) }],
+    };
+
+    const provider = new MemoryProvider(registry);
+    const result = await solve({
+      root: ROOT,
+      rootReqs: {
+        foo: closedRange(semver(1, 0, 0)),
+        bar: closedRange(semver(1, 0, 0)),
+      },
+      provider,
+    });
+
+    expect(result.kind).toBe("unsat");
+    if (result.kind === "unsat") {
+      // Source mismatch is detected and causes unsatisfiability
+      // The error message mentions the involved packages
+      expect(result.explanation).toBe(
+        "Because app >=0.0.0 <=0.0.0 which depends on foo, version solving failed"
+      );
+    }
+  });
 });

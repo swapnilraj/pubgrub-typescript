@@ -6,7 +6,7 @@ import { resolveConflict } from "./resolve.js";
 import { renderExplanation } from "./explain.js";
 import { debugLog } from "./debug.js";
 const VALID_SOURCES = new Set(["hosted", "path", "git", "root"]);
-async function activateDecision(state, decision, context, provider, overrides) {
+async function activateDecision(state, decision, context, provider, overrides, root) {
     const dependencies = await provider.dependenciesOf(decision.pkg, decision.version, context ?? {});
     debugLog("ACTIVATE", `${decision.pkg}@${decision.version.major}.${decision.version.minor}.${decision.version.patch}`, `deps: ${Object.keys(dependencies).join(", ")}`);
     for (const [dep, constraint] of Object.entries(dependencies)) {
@@ -35,9 +35,12 @@ async function activateDecision(state, decision, context, provider, overrides) {
         };
         registerIncompatibility(state, dependencyClause);
         debugLog("ACTIVATE", `  Added dependency incompatibility for ${dep}`);
+        // Handle package sources and detect mismatches
+        const existingSource = state.packageSources.get(dep);
         if (requiredSource && sourceValid) {
-            const existingSource = state.packageSources.get(dep);
+            // This dependency explicitly specifies a source
             if (existingSource && existingSource !== requiredSource) {
+                // Mismatch detected
                 const mismatch = {
                     id: 0,
                     terms: [
@@ -52,6 +55,29 @@ async function activateDecision(state, decision, context, provider, overrides) {
             }
             if (!existingSource) {
                 state.packageSources.set(dep, requiredSource);
+            }
+        }
+        else if (!existingSource && !requiredSource) {
+            // No source specified and no existing source - set default to "hosted" for non-root packages
+            if (dep !== root) {
+                state.packageSources.set(dep, "hosted");
+            }
+        }
+        else if (!requiredSource && existingSource) {
+            // No source specified but there's an existing source - check if it conflicts
+            // If existing source is not "hosted", this should be a mismatch
+            if (existingSource !== "hosted" && existingSource !== "root") {
+                const mismatch = {
+                    id: 0,
+                    terms: [
+                        { pkg: decision.pkg, range: toSingletonRange(decision.version), positive: true },
+                        { pkg: dep, range: domainRange, positive: true },
+                    ],
+                    cause: { kind: "external" },
+                    note: `Source mismatch for ${dep}: requires hosted, but ${existingSource}`,
+                };
+                registerIncompatibility(state, mismatch);
+                continue;
             }
         }
         const intersection = intersect(domainRange, range);
@@ -81,7 +107,7 @@ async function activatePinnedPackages(state, activated, root, context, provider,
         }
         activated.add(pkg);
         changed = true;
-        await activateDecision(state, { pkg, version }, context, provider, overrides);
+        await activateDecision(state, { pkg, version }, context, provider, overrides, root);
     }
     return changed;
 }
@@ -289,7 +315,7 @@ export async function solve(request) {
             source: decisionSource,
         });
         activated.add(decision.pkg);
-        await activateDecision(state, decision, context, request.provider, overrides);
+        await activateDecision(state, decision, context, request.provider, overrides, request.root);
         // After making a decision and activating, go back to propagation
     }
 }
