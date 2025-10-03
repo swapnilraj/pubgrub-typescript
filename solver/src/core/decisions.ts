@@ -1,4 +1,4 @@
-import { compareSemVer } from "../semver/compare.js";
+import { compareSemVer, equalsSemVer } from "../semver/compare.js";
 import { contains, isSingletonRange, normalize } from "../semver/range.js";
 import type {
   DependencyProvider,
@@ -72,7 +72,8 @@ async function filterAllowedVersions(
 export async function chooseDecision(
   state: State,
   provider: DependencyProvider,
-  ctx: ResolutionContext
+  ctx: ResolutionContext,
+  locked: Record<PackageName, SemVer>
 ): Promise<DecisionOutcome> {
   const packages = new Set<PackageName>();
   for (const pkg of state.currentRanges.keys()) {
@@ -117,8 +118,19 @@ export async function chooseDecision(
       continue;
     }
 
+    const lockedVersion = locked[pkg];
+    let ordered = allowed;
+
+    if (lockedVersion) {
+      const idx = allowed.findIndex((version) => equalsSemVer(version, lockedVersion));
+      if (idx >= 0) {
+        const preferred = allowed[idx];
+        ordered = [preferred, ...allowed.slice(0, idx), ...allowed.slice(idx + 1)];
+      }
+    }
+
     const preferNewest = ctx.preferNewest ?? true;
-    const chosen = preferNewest ? allowed[0] : allowed[allowed.length - 1];
+    const chosen = preferNewest ? ordered[0] : ordered[ordered.length - 1];
     return { kind: "decide", pkg, version: { ...chosen } };
   }
 

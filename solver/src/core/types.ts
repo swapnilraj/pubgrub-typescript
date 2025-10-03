@@ -91,6 +91,7 @@ export interface SolveRequest {
   rootReqs: Record<PackageName, VersionRange>;
   context?: ResolutionContext;
   provider: DependencyProvider;
+  locked?: Record<PackageName, SemVer>;
 }
 
 export interface SolveSuccess {

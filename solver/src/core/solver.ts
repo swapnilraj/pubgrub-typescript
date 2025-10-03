@@ -166,6 +166,7 @@ export async function solve(request: SolveRequest): Promise<SolveResult> {
   const context = request.context ?? {};
   const state = createEmptyState();
   const activated = new Set<PackageName>();
+  const locked = request.locked ?? {};
 
   seedRootIncompatibilities(state, request.root, request.rootReqs);
   await ensureAvailableVersions(state, request.provider, request.root);
@@ -227,7 +228,7 @@ export async function solve(request: SolveRequest): Promise<SolveResult> {
     }
 
     // All propagation done, now make a decision
-    const decision = await chooseDecision(state, request.provider, context);
+    const decision = await chooseDecision(state, request.provider, context, locked);
 
     if (decision.kind === "conflict") {
       debugLog("DECISION", "No valid versions available, creating conflict");
