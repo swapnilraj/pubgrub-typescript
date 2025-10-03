@@ -1,4 +1,4 @@
-import { contains, fromVersions, isEmpty, normalize, rangesEqual } from "../semver/range.js";
+import { contains, fromVersions, intersect, isEmpty, normalize, rangesEqual, subtract } from "../semver/range.js";
 import type {
   Incompatibility,
   PackageName,
@@ -54,7 +54,22 @@ function analyzeTerm(state: State, term: Term): {
 
   if (term.positive) {
     if (versions.length === 0) {
-      return { status: "unknown" };
+      const overlap = intersect(current, term.range);
+      if (isEmpty(overlap)) {
+        return { status: "false" };
+      }
+
+      if (rangesEqual(overlap, current)) {
+        return { status: "true" };
+      }
+
+      const remainder = subtract(current, term.range);
+      if (isEmpty(remainder)) {
+        debugLog("PROPAGATE", "Positive literal cannot be falsified", term.pkg, current, term.range);
+        return { status: "conflict", range: [] };
+      }
+
+      return { status: "candidate", range: remainder, existing: true };
     }
 
     const domainVersions = versions.filter((version) => contains(current, version));
@@ -82,7 +97,16 @@ function analyzeTerm(state: State, term: Term): {
   }
 
   if (versions.length === 0) {
-    return { status: "unknown" };
+    const overlap = intersect(current, term.range);
+    if (isEmpty(overlap)) {
+      return { status: "true" };
+    }
+
+    if (rangesEqual(overlap, current)) {
+      return { status: "false" };
+    }
+
+    return { status: "candidate", range: overlap, existing: true };
   }
 
   const domainVersions = versions.filter((version) => contains(current, version));
@@ -96,14 +120,13 @@ function analyzeTerm(state: State, term: Term): {
     return { status: "false" };
   }
 
-  const narrowedVersions = overlapVersions;
-  if (narrowedVersions.length === 0) {
+  if (overlapVersions.length === 0) {
     return { status: "false" };
   }
 
   return {
     status: "candidate",
-    range: fromVersions(narrowedVersions),
+    range: fromVersions(overlapVersions),
     existing: true,
   };
 }

@@ -1,4 +1,12 @@
-import { contains, getSingletonVersion, normalize, toSingletonRange } from "../semver/range.js";
+import {
+  contains,
+  fromVersions,
+  getSingletonVersion,
+  intersect,
+  isEmpty,
+  normalize,
+  toSingletonRange,
+} from "../semver/range.js";
 import type {
   Incompatibility,
   PackageName,
@@ -45,8 +53,6 @@ async function activateDecision(
 
     // Ensure versions are loaded BEFORE registering incompatibility
     // so propagation can use them
-    const versions = await ensureAvailableVersions(state, provider, dep);
-
     const incompatibility: Incompatibility = {
       id: 0,
       terms: [
@@ -58,8 +64,23 @@ async function activateDecision(
     registerIncompatibility(state, incompatibility);
     debugLog("ACTIVATE", `  Added dependency incompatibility for ${dep}`);
 
+    const versions = await ensureAvailableVersions(state, provider, dep);
+
+    const currentDomain = state.currentRanges.get(dep);
+    let possibleRange: VersionRange;
+    if (currentDomain) {
+      possibleRange = currentDomain;
+    } else if (versions.length > 0) {
+      possibleRange = fromVersions(versions);
+    } else {
+      possibleRange = normalized;
+    }
+
+    const intersection = intersect(possibleRange, normalized);
+
     const satisfiable = versions.filter((version) => contains(normalized, version));
-    if (satisfiable.length === 0) {
+
+    if (isEmpty(intersection) && satisfiable.length === 0) {
       const unavailable: Incompatibility = {
         id: 0,
         terms: [{ pkg: dep, range: normalized, positive: true }],
