@@ -128,7 +128,7 @@ function nextIncompatibilityId(state) {
     return id;
 }
 export function registerIncompatibility(state, incompatibility) {
-    const id = incompatibility.id ?? nextIncompatibilityId(state);
+    const id = incompatibility.id !== undefined && incompatibility.id !== 0 ? incompatibility.id : nextIncompatibilityId(state);
     const registered = {
         ...incompatibility,
         id,

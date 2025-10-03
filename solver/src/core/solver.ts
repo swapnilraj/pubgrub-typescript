@@ -138,6 +138,10 @@ export async function solve(request: SolveRequest): Promise<SolveResult> {
   const activated = new Set<PackageName>();
 
   seedRootIncompatibilities(state, request.root, request.rootReqs);
+  await ensureAvailableVersions(state, request.provider, request.root);
+  for (const pkg of Object.keys(request.rootReqs)) {
+    await ensureAvailableVersions(state, request.provider, pkg);
+  }
   pushAssignment(state, {
     pkg: request.root,
     range: toSingletonRange({ major: 0, minor: 0, patch: 0 }),

@@ -1,67 +1,90 @@
-import { complement, contains, intersect, isEmpty, normalize, rangesEqual } from "../semver/range.js";
+import { contains, fromVersions, isEmpty, normalize, rangesEqual } from "../semver/range.js";
 import { currentDecisionLevel, getAssignment, getAvailableVersions, getCurrentRange, pushAssignment, } from "./state.js";
+import { debugLog } from "./debug.js";
 function analyzeTerm(state, term) {
     const current = getCurrentRange(state, term.pkg);
     const assignment = getAssignment(state, term.pkg);
+    const versions = getAvailableVersions(state, term.pkg) ?? [];
     if (!current || !assignment) {
-        const knownVersions = getAvailableVersions(state, term.pkg);
-        if (!knownVersions || knownVersions.length === 0) {
-            return { status: "unknown" };
-        }
         if (term.positive) {
-            const allowed = complement(term.range, knownVersions);
-            if (isEmpty(allowed)) {
-                return { status: "conflict", range: [] };
+            // Package not yet constrained: literal considered false, so clause is safe for now.
+            return { status: "false" };
+        }
+        const required = normalize(term.range);
+        if (versions.length > 0) {
+            const feasible = versions.filter((version) => contains(required, version));
+            if (feasible.length === 0) {
+                debugLog("PROPAGATE", "Negative literal trivially true (no available versions)", term.pkg, term.range);
+                return { status: "true" };
             }
-            return { status: "candidate", range: allowed, existing: false };
+            return { status: "candidate", range: fromVersions(feasible), existing: false };
         }
-        // Negative term: deduce package must be IN term.range (negation of negative)
-        const narrowed = normalize(term.range);
-        if (isEmpty(narrowed)) {
-            return { status: "conflict", range: [] };
-        }
-        // Check if any known versions satisfy the deduced range
-        const satisfiable = knownVersions.filter(v => contains(narrowed, v));
-        if (satisfiable.length === 0) {
-            return { status: "conflict", range: [] };
-        }
-        return { status: "candidate", range: narrowed, existing: false };
+        return { status: "candidate", range: required, existing: false };
     }
     if (term.positive) {
-        const overlap = intersect(current, term.range);
-        if (isEmpty(overlap)) {
+        if (versions.length === 0) {
+            return { status: "unknown" };
+        }
+        const domainVersions = versions.filter((version) => contains(current, version));
+        const overlapVersions = domainVersions.filter((version) => contains(term.range, version));
+        if (overlapVersions.length === 0) {
+            return { status: "false" };
+        }
+        if (overlapVersions.length === domainVersions.length) {
+            return { status: "true" };
+        }
+        const remainderVersions = domainVersions.filter((version) => !contains(term.range, version));
+        if (remainderVersions.length === 0) {
+            debugLog("PROPAGATE", "Positive literal cannot be falsified", term.pkg, current, term.range);
             return { status: "conflict", range: [] };
         }
-        if (rangesEqual(overlap, current)) {
-            return { status: "satisfied" };
-        }
-        return { status: "candidate", range: overlap, existing: true };
+        return {
+            status: "candidate",
+            range: fromVersions(remainderVersions),
+            existing: true,
+        };
     }
-    const overlap = intersect(current, term.range);
-    if (isEmpty(overlap)) {
-        return { status: "satisfied" };
+    if (versions.length === 0) {
+        return { status: "unknown" };
     }
-    if (rangesEqual(overlap, current)) {
-        return { status: "contradicted" };
+    const domainVersions = versions.filter((version) => contains(current, version));
+    const overlapVersions = domainVersions.filter((version) => contains(term.range, version));
+    if (overlapVersions.length === 0) {
+        return { status: "true" };
     }
-    return { status: "candidate", range: overlap, existing: true };
+    if (overlapVersions.length === domainVersions.length) {
+        return { status: "false" };
+    }
+    const narrowedVersions = overlapVersions;
+    if (narrowedVersions.length === 0) {
+        return { status: "false" };
+    }
+    return {
+        status: "candidate",
+        range: fromVersions(narrowedVersions),
+        existing: true,
+    };
 }
 function analyzeIncompatibility(state, incompatibility) {
     let candidate = null;
+    let trueCount = 0;
     for (const term of incompatibility.terms) {
         const analysis = analyzeTerm(state, term);
         switch (analysis.status) {
-            case "satisfied":
+            case "true":
+                trueCount += 1;
                 continue;
+            case "false":
+                // Clause already safe because this literal is false.
+                return { kind: "none" };
             case "conflict":
-                return { kind: "conflict", incompatibility };
-            case "contradicted":
-                return { kind: "none", incompatibility };
+                debugLog("PROPAGATE", "Conflict term", incompatibility.id, term.pkg);
+                return { kind: "conflict" };
             case "unknown":
-                return { kind: "none", incompatibility };
+                return { kind: "none" };
             case "candidate":
                 if (candidate) {
-                    return { kind: "none", incompatibility };
+                    return { kind: "none" };
                 }
                 candidate = {
                     term,
@@ -70,13 +93,22 @@ function analyzeIncompatibility(state, incompatibility) {
                 };
                 break;
             default:
-                return { kind: "none", incompatibility };
+                return { kind: "none" };
         }
     }
     if (!candidate) {
-        return { kind: "conflict", incompatibility };
+        if (trueCount === incompatibility.terms.length) {
+            debugLog("PROPAGATE", "All literals true -> conflict", incompatibility.id);
+            return { kind: "conflict" };
+        }
+        return { kind: "none" };
     }
-    return { kind: "deduction", incompatibility, candidate };
+    return {
+        kind: "deduction",
+        term: candidate.term,
+        range: candidate.range,
+        existing: candidate.existing,
+    };
 }
 export function propagate(state) {
     const derived = [];
@@ -95,28 +127,32 @@ export function propagate(state) {
                     continue;
                 }
                 if (analysis.kind === "conflict") {
+                    debugLog("PROPAGATE", "Conflict detected", incompatibility.id);
                     return { conflict: incompatibility, derived };
                 }
-                const candidate = analysis.candidate;
-                if (!candidate) {
+                const term = analysis.term;
+                const range = analysis.range;
+                if (!term || !range) {
                     continue;
                 }
-                if (isEmpty(candidate.range)) {
+                if (isEmpty(range)) {
+                    debugLog("PROPAGATE", "Empty range deduction -> conflict", incompatibility.id);
                     return { conflict: incompatibility, derived };
                 }
-                const current = getCurrentRange(state, candidate.term.pkg);
-                if (current && rangesEqual(current, candidate.range)) {
+                const current = getCurrentRange(state, term.pkg);
+                if (analysis.existing && current && rangesEqual(current, range)) {
                     continue;
                 }
                 progress = true;
                 pushAssignment(state, {
-                    pkg: candidate.term.pkg,
-                    range: candidate.range,
+                    pkg: term.pkg,
+                    range,
                     decision: false,
                     dl: currentDecisionLevel(state),
                     cause: incompatibility.id,
                 });
-                derived.push({ pkg: candidate.term.pkg, range: candidate.range, incompatibility });
+                derived.push({ pkg: term.pkg, range, incompatibility });
+                debugLog("PROPAGATE", "Derived", term.pkg, range, "from", incompatibility.id);
                 break;
             }
             if (progress) {

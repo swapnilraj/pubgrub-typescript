@@ -302,6 +302,15 @@ export function toSingletonRange(version: SemVer): VersionRange {
   return [singletonInterval(version)];
 }
 
+export function fromVersions(versions: SemVer[]): VersionRange {
+  if (versions.length === 0) {
+    return [];
+  }
+
+  const intervals = versions.map((version) => singletonInterval(version));
+  return normalize(intervals);
+}
+
 export function rangesEqual(a: VersionRange, b: VersionRange): boolean {
   const left = normalize(a);
   const right = normalize(b);

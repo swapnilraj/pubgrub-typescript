@@ -7,6 +7,7 @@ export declare function subtract(range: VersionRange, toRemove: VersionRange): V
 export declare function isSubset(subset: VersionRange, superset: VersionRange): boolean;
 export declare function complement(range: VersionRange, universe: SemVer[]): VersionRange;
 export declare function toSingletonRange(version: SemVer): VersionRange;
+export declare function fromVersions(versions: SemVer[]): VersionRange;
 export declare function rangesEqual(a: VersionRange, b: VersionRange): boolean;
 export declare function union(a: VersionRange, b: VersionRange): VersionRange;
 export declare function isSingletonRange(range: VersionRange): boolean;

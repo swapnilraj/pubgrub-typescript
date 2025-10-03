@@ -236,6 +236,13 @@ export function complement(range, universe) {
 export function toSingletonRange(version) {
     return [singletonInterval(version)];
 }
+export function fromVersions(versions) {
+    if (versions.length === 0) {
+        return [];
+    }
+    const intervals = versions.map((version) => singletonInterval(version));
+    return normalize(intervals);
+}
 export function rangesEqual(a, b) {
     const left = normalize(a);
     const right = normalize(b);

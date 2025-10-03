@@ -1,4 +1,4 @@
-import { complement, contains, intersect, isEmpty, normalize, rangesEqual } from "../semver/range.js";
+import { contains, fromVersions, isEmpty, normalize, rangesEqual } from "../semver/range.js";
 import type {
   Incompatibility,
   PackageName,
@@ -21,134 +21,120 @@ interface Deduction {
   incompatibility: Incompatibility;
 }
 
-interface AnalysisCandidate {
-  term: Term;
-  range: VersionRange;
-  existing: boolean;
-}
-
-interface AnalysisResult {
-  kind: "none" | "conflict" | "deduction";
-  incompatibility: Incompatibility;
-  candidate?: AnalysisCandidate;
-}
+type LiteralStatus = "true" | "false" | "conflict" | "candidate" | "unknown";
 
 function analyzeTerm(state: State, term: Term): {
-  status: "satisfied" | "conflict" | "candidate" | "unknown" | "contradicted";
+  status: LiteralStatus;
   range?: VersionRange;
   existing?: boolean;
 } {
   const current = getCurrentRange(state, term.pkg);
   const assignment = getAssignment(state, term.pkg);
+  const versions = getAvailableVersions(state, term.pkg) ?? [];
 
   if (!current || !assignment) {
-    const knownVersions = getAvailableVersions(state, term.pkg);
-    if (!knownVersions || knownVersions.length === 0) {
-      return { status: "unknown" };
+    if (term.positive) {
+      // Package not yet constrained: literal considered false, so clause is safe for now.
+      return { status: "false" };
     }
 
-    if (term.positive) {
-      // Positive term when unassigned: check if we can avoid term.range
-      const allowed = complement(term.range, knownVersions);
-      if (isEmpty(allowed)) {
-        // No versions avoid term.range - any assignment will satisfy this term
-        // Treat as conflict: this term can't be avoided
-        return { status: "conflict", range: [] };
+    const required = normalize(term.range);
+    if (versions.length > 0) {
+      const feasible = versions.filter((version) => contains(required, version));
+      if (feasible.length === 0) {
+        debugLog("PROPAGATE", "Negative literal trivially true (no available versions)", term.pkg, term.range);
+        return { status: "true" };
       }
 
-      // Can avoid by choosing from allowed set
-      return { status: "candidate", range: allowed, existing: false };
+      return { status: "candidate", range: fromVersions(feasible), existing: false };
     }
 
-    // Negative term when unassigned: check if we can be IN term.range
-    const normalized = normalize(term.range);
-    if (isEmpty(normalized)) {
-      // Empty range - can't be in it, so ¬pkg@range is always true
-      // But this is trivial, so return contradicted (term can't contribute)
-      return { status: "contradicted" };
-    }
-
-    const inRange = knownVersions.filter(v => contains(normalized, v));
-    if (inRange.length === 0) {
-      // No versions in range - can never be IN range
-      // So ¬pkg@range will always be true (satisfied)
-      // But pkg is unassigned, so use "contradicted" (can't falsify)
-      return { status: "contradicted" };
-    }
-
-    // Can be in range - return as candidate
-    return { status: "candidate", range: normalized, existing: false };
+    return { status: "candidate", range: required, existing: false };
   }
 
   if (term.positive) {
-    // Positive term pkg@range: the term is SATISFIED if current assignment overlaps with range
-    const overlap = intersect(current, term.range);
-
-    if (isEmpty(overlap)) {
-      // No overlap - current avoids term.range completely
-      // Term is NOT satisfied - incompatibility not triggered by this term
-      return { status: "contradicted" };
-    }
-
-    if (rangesEqual(overlap, current)) {
-      // Current range is entirely within term.range
-      // Term IS fully satisfied - incompatibility IS triggered
-      return { status: "satisfied" };
-    }
-
-    // Partial overlap - current is partially in term.range
-    // Can narrow by excluding the overlapping part
-    const knownVersions = getAvailableVersions(state, term.pkg);
-    if (!knownVersions || knownVersions.length === 0) {
+    if (versions.length === 0) {
       return { status: "unknown" };
     }
 
-    const allowed = complement(term.range, knownVersions);
-    const narrowed = intersect(current, allowed);
+    const domainVersions = versions.filter((version) => contains(current, version));
+    const overlapVersions = domainVersions.filter((version) => contains(term.range, version));
 
-    if (isEmpty(narrowed)) {
+    if (overlapVersions.length === 0) {
+      return { status: "false" };
+    }
+
+    if (overlapVersions.length === domainVersions.length) {
+      return { status: "true" };
+    }
+
+    const remainderVersions = domainVersions.filter((version) => !contains(term.range, version));
+    if (remainderVersions.length === 0) {
+      debugLog("PROPAGATE", "Positive literal cannot be falsified", term.pkg, current, term.range);
       return { status: "conflict", range: [] };
     }
 
-    return { status: "candidate", range: narrowed, existing: true };
+    return {
+      status: "candidate",
+      range: fromVersions(remainderVersions),
+      existing: true,
+    };
   }
 
-  const overlap = intersect(current, term.range);
-  if (isEmpty(overlap)) {
-    return { status: "satisfied" };
+  if (versions.length === 0) {
+    return { status: "unknown" };
   }
 
-  if (rangesEqual(overlap, current)) {
-    return { status: "contradicted" };
+  const domainVersions = versions.filter((version) => contains(current, version));
+  const overlapVersions = domainVersions.filter((version) => contains(term.range, version));
+
+  if (overlapVersions.length === 0) {
+    return { status: "true" };
   }
 
-  return { status: "candidate", range: overlap, existing: true };
+  if (overlapVersions.length === domainVersions.length) {
+    return { status: "false" };
+  }
+
+  const narrowedVersions = overlapVersions;
+  if (narrowedVersions.length === 0) {
+    return { status: "false" };
+  }
+
+  return {
+    status: "candidate",
+    range: fromVersions(narrowedVersions),
+    existing: true,
+  };
 }
 
-function analyzeIncompatibility(state: State, incompatibility: Incompatibility): AnalysisResult {
-  let candidate: AnalysisCandidate | null = null;
-  let satisfiedCount = 0;
-  let conflictCount = 0;
+function analyzeIncompatibility(state: State, incompatibility: Incompatibility): {
+  kind: "none" | "conflict" | "deduction";
+  term?: Term;
+  range?: VersionRange;
+  existing?: boolean;
+} {
+  let candidate: { term: Term; range: VersionRange; existing: boolean } | null = null;
+  let trueCount = 0;
 
   for (const term of incompatibility.terms) {
     const analysis = analyzeTerm(state, term);
 
     switch (analysis.status) {
-      case "satisfied":
-        satisfiedCount++;
+      case "true":
+        trueCount += 1;
         continue;
+      case "false":
+        // Clause already safe because this literal is false.
+        return { kind: "none" };
       case "conflict":
-        // This term will unavoidably be satisfied (or unavoidably fail to be satisfied)
-        // Count it separately
-        conflictCount++;
-        continue;
-      case "contradicted":
-        return { kind: "none", incompatibility };
+        debugLog("PROPAGATE", "Conflict term", incompatibility.id, term.pkg);
+        return { kind: "conflict" };
       case "unknown":
-        return { kind: "none", incompatibility };
+        return { kind: "none" };
       case "candidate":
         if (candidate) {
-          return { kind: "none", incompatibility };
+          return { kind: "none" };
         }
 
         candidate = {
@@ -158,21 +144,25 @@ function analyzeIncompatibility(state: State, incompatibility: Incompatibility):
         };
         break;
       default:
-        return { kind: "none", incompatibility };
+        return { kind: "none" };
     }
   }
 
   if (!candidate) {
-    // No candidate means all terms are either satisfied or in conflict state
-    if (satisfiedCount > 0 || conflictCount > 0) {
-      // At least one term is definite - this is a real conflict
-      return { kind: "conflict", incompatibility };
+    if (trueCount === incompatibility.terms.length) {
+      debugLog("PROPAGATE", "All literals true -> conflict", incompatibility.id);
+      return { kind: "conflict" };
     }
-    // No terms at all? Shouldn't happen, but treat as not relevant
-    return { kind: "none", incompatibility };
+
+    return { kind: "none" };
   }
 
-  return { kind: "deduction", incompatibility, candidate };
+  return {
+    kind: "deduction",
+    term: candidate.term,
+    range: candidate.range,
+    existing: candidate.existing,
+  };
 }
 
 export interface PropagationResult {
@@ -201,33 +191,37 @@ export function propagate(state: State): PropagationResult {
         }
 
         if (analysis.kind === "conflict") {
+          debugLog("PROPAGATE", "Conflict detected", incompatibility.id);
           return { conflict: incompatibility, derived };
         }
 
-        const candidate = analysis.candidate;
-        if (!candidate) {
+        const term = analysis.term;
+        const range = analysis.range;
+        if (!term || !range) {
           continue;
         }
 
-        if (isEmpty(candidate.range)) {
+        if (isEmpty(range)) {
+          debugLog("PROPAGATE", "Empty range deduction -> conflict", incompatibility.id);
           return { conflict: incompatibility, derived };
         }
 
-        const current = getCurrentRange(state, candidate.term.pkg);
-        if (current && rangesEqual(current, candidate.range)) {
+        const current = getCurrentRange(state, term.pkg);
+        if (analysis.existing && current && rangesEqual(current, range)) {
           continue;
         }
 
         progress = true;
         pushAssignment(state, {
-          pkg: candidate.term.pkg,
-          range: candidate.range,
+          pkg: term.pkg,
+          range,
           decision: false,
           dl: currentDecisionLevel(state),
           cause: incompatibility.id,
         });
 
-        derived.push({ pkg: candidate.term.pkg, range: candidate.range, incompatibility });
+        derived.push({ pkg: term.pkg, range, incompatibility });
+        debugLog("PROPAGATE", "Derived", term.pkg, range, "from", incompatibility.id);
         break;
       }
 
