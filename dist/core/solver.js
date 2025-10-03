@@ -65,8 +65,12 @@ async function activatePinnedPackages(state, activated, root, context, provider)
     }
     return changed;
 }
-function pushRootAssignments(state, rootReqs) {
+async function pushRootAssignments(state, rootReqs, provider) {
     for (const [pkg, range] of Object.entries(rootReqs)) {
+        const versions = await ensureAvailableVersions(state, provider, pkg);
+        const versionRange = versions.length > 0 ? fromVersions(versions) : null;
+        const normalized = normalize(range);
+        const initialRange = versionRange ? intersect(versionRange, normalized) : normalized;
         // Find the incompatibility that corresponds to this root requirement
         // It will have been created by seedRootIncompatibilities
         const rootIncompats = state.incompatibilities.get(pkg) ?? [];
@@ -74,7 +78,7 @@ function pushRootAssignments(state, rootReqs) {
             i.terms.some(t => t.pkg === pkg && !t.positive));
         pushAssignment(state, {
             pkg,
-            range: normalize(range),
+            range: initialRange,
             decision: false,
             dl: 0,
             cause: rootIncompat?.id,
@@ -107,7 +111,7 @@ export async function solve(request) {
         dl: 0,
     });
     activated.add(request.root);
-    pushRootAssignments(state, request.rootReqs);
+    await pushRootAssignments(state, request.rootReqs, request.provider);
     while (true) {
         // Propagate until no more deductions can be made or conflict found
         while (true) {

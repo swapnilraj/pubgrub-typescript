@@ -122,8 +122,17 @@ async function activatePinnedPackages(
   return changed;
 }
 
-function pushRootAssignments(state: ReturnType<typeof createEmptyState>, rootReqs: Record<PackageName, VersionRange>): void {
+async function pushRootAssignments(
+  state: ReturnType<typeof createEmptyState>,
+  rootReqs: Record<PackageName, VersionRange>,
+  provider: SolveRequest["provider"]
+): Promise<void> {
   for (const [pkg, range] of Object.entries(rootReqs)) {
+    const versions = await ensureAvailableVersions(state, provider, pkg);
+    const versionRange = versions.length > 0 ? fromVersions(versions) : null;
+    const normalized = normalize(range);
+    const initialRange = versionRange ? intersect(versionRange, normalized) : normalized;
+
     // Find the incompatibility that corresponds to this root requirement
     // It will have been created by seedRootIncompatibilities
     const rootIncompats = state.incompatibilities.get(pkg) ?? [];
@@ -134,7 +143,7 @@ function pushRootAssignments(state: ReturnType<typeof createEmptyState>, rootReq
 
     pushAssignment(state, {
       pkg,
-      range: normalize(range),
+      range: initialRange,
       decision: false,
       dl: 0,
       cause: rootIncompat?.id,
@@ -170,7 +179,7 @@ export async function solve(request: SolveRequest): Promise<SolveResult> {
     dl: 0,
   });
   activated.add(request.root);
-  pushRootAssignments(state, request.rootReqs);
+  await pushRootAssignments(state, request.rootReqs, request.provider);
 
   while (true) {
     // Propagate until no more deductions can be made or conflict found
