@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { solve } from "../src/index.js";
 import type { MemoryRegistry } from "../src/providers/memory.js";
 import { MemoryProvider } from "../src/providers/memory.js";
-import { closedRange, interval, semver } from "./helpers.js";
+import { anyRange, closedRange, interval, semver } from "./helpers.js";
 
 const ROOT = "app";
 
@@ -84,6 +84,102 @@ describe("unsolvable cases", () => {
       rootReqs: {
         foo: closedRange(semver(1, 0, 0)),
         bar: closedRange(semver(1, 0, 0)),
+      },
+      provider,
+    });
+
+    expect(result.kind).toBe("unsat");
+  });
+
+  it("no valid solution with cyclic requirements", async () => {
+    const registry: MemoryRegistry = {
+      a: [
+        { version: semver(1, 0, 0), dependencies: { b: closedRange(semver(1, 0, 0)) } },
+        { version: semver(2, 0, 0), dependencies: { b: closedRange(semver(2, 0, 0)) } },
+      ],
+      b: [
+        { version: semver(1, 0, 0), dependencies: { a: closedRange(semver(2, 0, 0)) } },
+        { version: semver(2, 0, 0), dependencies: { a: closedRange(semver(1, 0, 0)) } },
+      ],
+    };
+
+    const provider = new MemoryProvider(registry);
+    const result = await solve({
+      root: ROOT,
+      rootReqs: {
+        a: anyRange(),
+        b: anyRange(),
+      },
+      provider,
+    });
+
+    expect(result.kind).toBe("unsat");
+  });
+
+  it("reports missing versions during backtracking", async () => {
+    const registry: MemoryRegistry = {
+      a: [{ version: semver(1, 0, 0) }],
+      b: [{ version: semver(1, 0, 0) }],
+    };
+
+    const provider = new MemoryProvider(registry);
+    const result = await solve({
+      root: ROOT,
+      rootReqs: {
+        a: anyRange(),
+        b: interval(semver(1, 0, 0), null, { lowerInclusive: false }),
+      },
+      provider,
+    });
+
+    expect(result.kind).toBe("unsat");
+  });
+
+  it("handles issue 18300 regression", async () => {
+    const registry: MemoryRegistry = {
+      analyzer: [{ version: semver(0, 12, 2) }],
+      angular: [
+        {
+          version: semver(0, 9, 10),
+          dependencies: {
+            di: interval(semver(0, 0, 32), semver(0, 1, 0)),
+            collection: interval(semver(0, 9, 1), semver(1, 0, 0)),
+          },
+        },
+        {
+          version: semver(0, 9, 11),
+          dependencies: {
+            di: interval(semver(0, 0, 32), semver(0, 1, 0)),
+            collection: interval(semver(0, 9, 1), semver(1, 0, 0)),
+          },
+        },
+        {
+          version: semver(0, 10, 0),
+          dependencies: {
+            di: interval(semver(0, 0, 32), semver(0, 1, 0)),
+            collection: interval(semver(0, 9, 1), semver(1, 0, 0)),
+          },
+        },
+      ],
+      collection: [{ version: semver(0, 9, 0) }, { version: semver(0, 9, 1) }],
+      di: [
+        {
+          version: semver(0, 0, 36),
+          dependencies: { analyzer: interval(semver(0, 13, 0), semver(0, 14, 0)) },
+        },
+        {
+          version: semver(0, 0, 37),
+          dependencies: { analyzer: interval(semver(0, 13, 0), semver(0, 14, 0)) },
+        },
+      ],
+    };
+
+    const provider = new MemoryProvider(registry);
+    const result = await solve({
+      root: ROOT,
+      rootReqs: {
+        angular: anyRange(),
+        collection: anyRange(),
       },
       provider,
     });
